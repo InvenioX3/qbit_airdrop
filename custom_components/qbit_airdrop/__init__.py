@@ -765,6 +765,7 @@ async def _run_remux_pass(hass, entry, session, base, store) -> None:
     # doesn't justify the overhead of a persistent store for something this
     # low-stakes and self-correcting.
     entry_data = hass.data.setdefault(DOMAIN, {}).setdefault(entry.entry_id, {})
+    remuxing_hashes = entry_data.setdefault("remuxing", set())
     quota_exhausted_until = entry_data.get("subtitle_quota_exhausted_until")
     subtitles_paused = bool(
         pause_on_quota and quota_exhausted_until and dt_util.utcnow() < quota_exhausted_until
@@ -852,6 +853,9 @@ async def _run_remux_pass(hass, entry, session, base, store) -> None:
             torrent_hash, category, token_type, len(videos), save_path,
         )
 
+        # In-memory only — read by the active-torrents endpoint so the card
+        # can show "Remuxing" instead of the torrent's seeding/complete state.
+        remuxing_hashes.add(torrent_hash)
         conn = None
         try:
             conn = await remux.open_connection(ssh_host, ssh_port, ssh_username, private_key)
@@ -1017,6 +1021,7 @@ async def _run_remux_pass(hass, entry, session, base, store) -> None:
             )
             continue
         finally:
+            remuxing_hashes.discard(torrent_hash)
             if conn is not None:
                 await remux.close_connection(conn, ssh_host)
 
@@ -1055,6 +1060,7 @@ async def _run_bluray_copy_pass(hass, entry, session, base, store) -> None:
     nas_password = _resolve_nas_password(entry)
     is_windows = _resolve_is_windows(entry)
     sep = "\\" if is_windows else "/"
+    copying_hashes = hass.data.setdefault(DOMAIN, {}).setdefault(entry.entry_id, {}).setdefault("copying", set())
 
     try:
         async with session.get(
@@ -1120,6 +1126,9 @@ async def _run_bluray_copy_pass(hass, entry, session, base, store) -> None:
             torrent_hash, source_dir, dest_dir,
         )
 
+        # In-memory only — read by the active-torrents endpoint so the card
+        # can show "Copying" instead of the torrent's seeding/complete state.
+        copying_hashes.add(torrent_hash)
         conn = None
         try:
             conn = await remux.open_connection(ssh_host, ssh_port, ssh_username, private_key)
@@ -1153,6 +1162,7 @@ async def _run_bluray_copy_pass(hass, entry, session, base, store) -> None:
             )
             continue
         finally:
+            copying_hashes.discard(torrent_hash)
             if conn is not None:
                 await remux.close_connection(conn, ssh_host)
 

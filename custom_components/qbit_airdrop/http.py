@@ -45,6 +45,8 @@ class QbitAirdropActiveView(HomeAssistantView):
             {h for h, rec in torrent_store.torrents.items() if rec.get("stage") == "pending"}
             if torrent_store else set()
         )
+        remuxing_hashes = data_store.get("remuxing") or set()
+        copying_hashes = data_store.get("copying") or set()
 
         session = async_get_clientsession(self.hass)
         try:
@@ -109,6 +111,8 @@ class QbitAirdropActiveView(HomeAssistantView):
                     "state": str(obj.get("state") or "").lower(),
                     "size": obj.get("size", None),
                     "in_queue": thash in queue_hashes,
+                    "remuxing": thash in remuxing_hashes,
+                    "copying": thash in copying_hashes,
                     # pass-through for the card
                     "dlspeed": obj.get("dlspeed", 0),           # bytes/sec
                     "upspeed": obj.get("upspeed", 0),           # bytes/sec
