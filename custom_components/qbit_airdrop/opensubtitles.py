@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,8 +68,41 @@ async def login(session, username: str, password: str) -> str | None:
         return None
 
 
-def _normalize_title(text: str | None) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+_ARTICLES = {"the", "a", "an"}
+
+
+def _title_tokens(text: str | None) -> list[str]:
+    """Word tokens for title comparison, normalized so purely cosmetic
+    differences between a clean title and a release name don't read as a
+    mismatch: accents ("Pokémon"), possessives ("Marvel's" / "Marvels" /
+    "Marvel.s"), "&" vs "and", leading/inner articles, and dotted acronyms
+    ("S.H.I.E.L.D." / "SHIELD"). Matching is still whole-word — "lantern"
+    never equals "lanterns" — which is deliberate: that exactness is what
+    rejects a different show whose episode title merely contains the word."""
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).lower()
+    text = text.replace("&", " and ").replace("'", "").replace("’", "")
+    raw = re.sub(r"[^a-z0-9]+", " ", text).split()
+
+    tokens: list[str] = []
+    i = 0
+    while i < len(raw):
+        if len(raw[i]) == 1 and raw[i].isalpha():
+            j = i
+            while j < len(raw) and len(raw[j]) == 1 and raw[j].isalpha():
+                j += 1
+            run = raw[i:j]
+            if len(run) >= 2:
+                tokens.append("".join(run))
+            elif run[0] == "s" and tokens:
+                tokens[-1] += "s"
+            else:
+                tokens.append(run[0])
+            i = j
+        else:
+            tokens.append(raw[i])
+            i += 1
+    return [t for t in tokens if t not in _ARTICLES]
 
 
 def _titles_plausibly_match(query: str, candidate: str | None) -> bool:
@@ -79,16 +113,20 @@ def _titles_plausibly_match(query: str, candidate: str | None) -> bool:
     "The Mongoose" search that shares only the year). This is the gate that
     catches that: the returned result's own title has to actually resemble
     what was searched for before it's trusted."""
-    q = _normalize_title(query)
-    c = _normalize_title(candidate)
+    q = _title_tokens(query)
+    c = _title_tokens(candidate)
     if not q or not c:
         return False
-    if q in c or c in q:
+    qs, cs = " ".join(q), " ".join(c)
+    if f" {qs} " in f" {cs} " or f" {cs} " in f" {qs} ":
         return True
-    q_words = set(q.split())
-    if not q_words:
-        return False
-    return len(q_words & set(c.split())) / len(q_words) >= 0.6
+    # Same words joined differently ("Spider-Man" vs "SpiderMan"); length
+    # floor keeps short titles from matching inside unrelated longer words.
+    q_compact = qs.replace(" ", "")
+    if len(q_compact) >= 6 and q_compact in cs.replace(" ", ""):
+        return True
+    q_set = set(q)
+    return len(q_set & set(c)) / len(q_set) >= 0.6
 
 
 async def search(

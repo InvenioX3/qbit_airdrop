@@ -869,7 +869,14 @@ async def _run_remux_pass(hass, entry, session, base, store) -> None:
             all_succeeded = True
 
             for f in videos:
-                file_name = os.path.splitext(os.path.basename(f["path"]))[0] + ".mkv"
+                # Disc images are copied as-is, never remuxed: their contents
+                # vary too much for mkvmerge, and feeding one in produced
+                # runaway output that filled the destination disk.
+                is_iso = os.path.splitext(f["path"])[1].lower() == ".iso"
+                file_name = (
+                    os.path.basename(f["path"]) if is_iso
+                    else os.path.splitext(os.path.basename(f["path"]))[0] + ".mkv"
+                )
                 source_path = f"{save_path}{sep}{f['path'].replace('/', sep)}"
                 dest_dir = _remux_dest_dir(
                     tv_shows_path, movie_path, category, token_type, season, f["path"], is_windows,
@@ -877,9 +884,23 @@ async def _run_remux_pass(hass, entry, session, base, store) -> None:
                 dest_path = f"{dest_dir.rstrip(sep)}{sep}{file_name}"
 
                 _LOGGER.warning(
-                    "[QBIT] remux pass: hash=%s attempting file=%s source=%s dest=%s",
-                    torrent_hash, file_name, source_path, dest_path,
+                    "[QBIT] remux pass: hash=%s attempting %s file=%s source=%s dest=%s",
+                    torrent_hash, "COPY (disc image)" if is_iso else "remux", file_name, source_path, dest_path,
                 )
+
+                if is_iso:
+                    if await remux.copy_file(conn, source_path, dest_path, nas_username, nas_password, is_windows):
+                        _LOGGER.warning(
+                            "[QBIT] remux pass: hash=%s file=%s COPIED -> %s",
+                            torrent_hash, file_name, dest_path,
+                        )
+                    else:
+                        _LOGGER.warning(
+                            "[QBIT] remux pass: hash=%s file=%s copy FAILED — will retry next pass",
+                            torrent_hash, file_name,
+                        )
+                        all_succeeded = False
+                    continue
 
                 clean_title = (rec.get("clean_title") or "").strip()
                 video_title = clean_title if not category else ""

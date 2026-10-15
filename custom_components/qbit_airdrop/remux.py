@@ -338,6 +338,71 @@ async def copy_bluray_folder(
         return False
 
 
+async def copy_file(
+    conn,
+    source_path: str,
+    dest_path: str,
+    nas_username: str = "",
+    nas_password: str = "",
+    is_windows: bool = True,
+) -> bool:
+    """Plain file copy for video files that must never go through mkvmerge
+    (disc images: their internal structure varies too much to remux, and
+    mkvmerge treating one as a regular video produced runaway output that
+    grew until the disk filled). The destination keeps the source's own
+    filename — robocopy can't rename — which the caller guarantees by
+    deriving both from the same basename. Robocopy exit codes 0-7 are all
+    success (see copy_bluray_folder); /NP keeps multi-GB copies from
+    flooding the captured stdout with per-percent progress lines, and an
+    already-complete destination is simply skipped, so a retry is cheap."""
+    sep = "\\" if is_windows else "/"
+    source_dir, file_name = source_path.rsplit(sep, 1)
+    dest_dir = dest_path.rsplit(sep, 1)[0]
+
+    try:
+        if is_windows:
+            nas_host = _unc_host(dest_path)
+            if nas_host and nas_username:
+                unc_root = f"\\\\{nas_host}\\IPC$"
+                net_use_cmd = f'net use "{unc_root}" /user:{nas_username} {nas_password}'
+                redacted_cmd = f'net use "{unc_root}" /user:{nas_username} ***'
+                _LOGGER.debug("[QBIT] file copy: net use command=%s", redacted_cmd)
+                net_use_result = await asyncio.wait_for(
+                    conn.run(net_use_cmd, check=False), timeout=_QUICK_CMD_TIMEOUT,
+                )
+                _LOGGER.warning(
+                    "[QBIT] file copy: net use %s exit=%s stdout=%r stderr=%r",
+                    unc_root, net_use_result.exit_status, net_use_result.stdout, net_use_result.stderr,
+                )
+            copy_cmd = f'robocopy "{source_dir}" "{dest_dir}" "{file_name}" /R:2 /W:5 /NP'
+        else:
+            await asyncio.wait_for(
+                conn.run(f'mkdir -p "{dest_dir}"', check=False), timeout=_QUICK_CMD_TIMEOUT,
+            )
+            copy_cmd = f'cp -f "{source_path}" "{dest_path}"'
+
+        _LOGGER.debug("[QBIT] file copy: command=%s", copy_cmd)
+        result = await asyncio.wait_for(conn.run(copy_cmd, check=False), timeout=_REMUX_TIMEOUT)
+
+        success = (result.exit_status < 8) if is_windows else (result.exit_status == 0)
+        if not success:
+            _LOGGER.warning(
+                "[QBIT] file copy: failed source=%s dest=%s exit=%s stdout=%s stderr=%s",
+                source_path, dest_path, result.exit_status, result.stdout, result.stderr,
+            )
+            return False
+        return True
+    except asyncio.TimeoutError:
+        _LOGGER.error(
+            "[QBIT] file copy: timed out source=%s — treating as a failure, will retry next pass",
+            source_path,
+        )
+        return False
+    except (OSError, asyncssh.Error):
+        _LOGGER.exception("[QBIT] file copy: SSH error source=%s", source_path)
+        return False
+
+
 def _unc_host(path: str) -> str:
     if not path.startswith("\\\\"):
         return ""
