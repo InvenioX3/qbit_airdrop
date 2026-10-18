@@ -71,6 +71,7 @@ SUBTITLE_EXT_RE = re.compile(r"\.(srt|ass)", re.I)
 
 _EPISODE_TOKEN_RE = re.compile(r"\bS(\d{1,2})[.\s_-]?((?:E\d{1,3})+)\b", re.I)
 EPISODE_NUM_RE = re.compile(r"E(\d{1,3})", re.I)
+_EPISODE_X_RE = re.compile(r"\b(\d{1,2})x(\d{2})\b", re.I)
 
 
 def is_video(path: str) -> bool:
@@ -84,6 +85,11 @@ def is_subtitle_file(path: str) -> bool:
 def detect_episode(name: str) -> str:
     match = _EPISODE_TOKEN_RE.search(name)
     if not match:
+        # "3x01" style. Two-digit episode only, so a codec string such as
+        # "DD5.1x264" can't read as season 1 episode 264.
+        x_match = _EPISODE_X_RE.search(name)
+        if x_match:
+            return f"S{int(x_match.group(1)):02d}E{int(x_match.group(2)):02d}"
         return ""
     season_num = int(match.group(1))
     episode_nums = [int(n) for n in EPISODE_NUM_RE.findall(match.group(2))]

@@ -633,16 +633,28 @@ async def _process_queue_item(session, base, torrent_hash, meta, index) -> tuple
         # season subfolder within the untouched root, regardless of
         # whatever folder structure it originally shipped in.
         subtitle_ids = {f["id"] for f in files if _is_subtitle_file(f["path"])}
-        keep_ids = {
-            f["id"] for f in videos
-            if _file_in_season_folder(f["path"])
-            and _detect_episode(os.path.basename(f["path"]))
-        } | subtitle_ids
+
+        # The season is already known from the title, so a file only has to
+        # carry its own episode code — not sit in a folder that names the
+        # season. That folder requirement silently deselected every episode
+        # whenever the root folder was range-named ("Show.S02E08-13.1080p"),
+        # the files were bare top-level, or the folder name was foreign. Two
+        # files sharing one episode code (a sample, a duplicate) can't be
+        # renamed onto the same target, so the largest one wins.
+        best_by_episode: dict[str, dict] = {}
+        for f in videos:
+            code = _detect_episode(os.path.basename(f["path"]))
+            if code and (
+                code not in best_by_episode
+                or (f["size"] or 0) > (best_by_episode[code]["size"] or 0)
+            ):
+                best_by_episode[code] = f
+        keep_ids = {f["id"] for f in best_by_episode.values()} | subtitle_ids
 
         for f in videos:
             if f["id"] not in keep_ids:
                 _LOGGER.debug(
-                    "[QBIT] episode rename skipped (not a recognized episode) path=%s",
+                    "[QBIT] episode rename skipped (not a recognized episode, or a smaller duplicate) path=%s",
                     f["path"],
                 )
                 continue
