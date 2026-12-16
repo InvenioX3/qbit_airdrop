@@ -715,33 +715,7 @@ async def _process_queue_item(session, base, torrent_hash, meta, index) -> tuple
     return ok, "awaiting_remux"
 
 
-# qBittorrent 5.x renamed pausedUP -> stoppedUP (the stoppedDL handling
-# elsewhere already relies on the 5.x names); both are kept so either version
-# works. A complete torrent that qBittorrent leaves stopped — e.g. a re-added
-# one whose files already existed, stopped by the stop condition once the
-# recheck finished — reports stoppedUP and must still count as finished.
-_COMPLETE_STATES = {
-    "uploading", "stalledup", "forcedup", "pausedup", "stoppedup", "queuedup", "checkingup",
-}
-
-
-async def _resume_if_stopped(hass, entry, session, base, torrent_hash: str, state: str) -> None:
-    """Starts a complete-but-stopped torrent once per HA session. The stop
-    condition exists so this integration can rename before anything
-    downloads, with _process_queue_item starting the torrent afterward — but
-    on a re-add that start can land while qBittorrent is still rechecking,
-    and the stop condition then fires after the check and leaves the torrent
-    stopped. Starting it again here puts it back to seeding like any other
-    finished torrent."""
-    if state != "stoppedup":
-        return
-    entry_data = hass.data.setdefault(DOMAIN, {}).setdefault(entry.entry_id, {})
-    restarted = entry_data.setdefault("restarted", set())
-    if torrent_hash in restarted:
-        return
-    restarted.add(torrent_hash)
-    _LOGGER.warning("[QBIT] hash=%s is complete but stopped (stoppedUP) — starting it", torrent_hash)
-    await _start_torrent(session, base, torrent_hash)
+_COMPLETE_STATES = {"uploading", "stalledup", "forcedup", "pausedup", "queuedup", "checkingup"}
 
 
 def _remux_dest_dir(tv_shows_path, movie_path, category, token_type, season, file_rel_path, is_windows) -> str:
@@ -854,8 +828,6 @@ async def _run_remux_pass(hass, entry, session, base, store) -> None:
         if state not in _COMPLETE_STATES:
             _LOGGER.debug("[QBIT] remux pass: hash=%s not complete yet (state=%s)", torrent_hash, state)
             continue
-
-        await _resume_if_stopped(hass, entry, session, base, torrent_hash, state)
 
         tag_set = {tg.strip() for tg in str(t.get("tags") or "").split(",") if tg.strip()}
         if TAG_REMUXED in tag_set:
@@ -1177,8 +1149,6 @@ async def _run_bluray_copy_pass(hass, entry, session, base, store) -> None:
         if state not in _COMPLETE_STATES:
             _LOGGER.debug("[QBIT] bluray copy pass: hash=%s not complete yet (state=%s)", torrent_hash, state)
             continue
-
-        await _resume_if_stopped(hass, entry, session, base, torrent_hash, state)
 
         tag_set = {tg.strip() for tg in str(t.get("tags") or "").split(",") if tg.strip()}
         if TAG_BLURAY_COPIED in tag_set:
