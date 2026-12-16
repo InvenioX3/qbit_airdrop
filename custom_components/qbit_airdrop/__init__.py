@@ -959,16 +959,31 @@ async def _run_remux_pass(hass, entry, session, base, store) -> None:
                 subtitle_fetches = []
                 still_missing_langs = list(plan["missing_subtitle_langs"])
 
-                if still_missing_langs:
+                # Bundled files are checked for every language without an
+                # embedded SDH track, not just missing ones: a bundled SDH
+                # file beats an embedded non-SDH track.
+                non_sdh_langs = [
+                    c for c in (retain_subtitle_languages or DEFAULT_RETAIN_SUBTITLE_LANGUAGES)
+                    if c not in plan["sdh_subtitle_langs"]
+                ]
+                if non_sdh_langs:
                     external_subs = _find_external_subtitles(index["files"], f["path"], category)
                     external_by_lang: dict[str, list[dict]] = {}
                     for sub_f in external_subs:
                         lang = _detect_filename_language(os.path.basename(sub_f["path"]))
                         external_by_lang.setdefault(lang, []).append(sub_f)
 
-                    for lang_code in list(still_missing_langs):
+                    for lang_code in non_sdh_langs:
                         matches = external_by_lang.get(lang_code)
                         if not matches:
+                            continue
+                        sdh_matches = [
+                            s for s in matches if remux.is_sdh_filename(s["path"], lang_code)
+                        ]
+                        if sdh_matches:
+                            matches = sdh_matches
+                            remux.drop_embedded_subtitles(plan, identify, lang_code)
+                        elif lang_code not in still_missing_langs:
                             continue
                         # Multiple torrent-provided files can resolve to the same
                         # language (e.g. differently-numbered .srt files inside a
@@ -990,7 +1005,8 @@ async def _run_remux_pass(hass, entry, session, base, store) -> None:
                                 "[QBIT] remux pass: hash=%s using torrent-provided subtitle lang=%s for file=%s (%s)",
                                 torrent_hash, lang_code, file_name, sub_f["path"],
                             )
-                        still_missing_langs.remove(lang_code)
+                        if lang_code in still_missing_langs:
+                            still_missing_langs.remove(lang_code)
 
                 if still_missing_langs and os_username and os_password and not subtitles_paused:
                     if os_state["token"] is None and not os_state["attempted"]:

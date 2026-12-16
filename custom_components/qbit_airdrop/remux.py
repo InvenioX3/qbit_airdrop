@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 
 import asyncssh
 from homeassistant.core import HomeAssistant
@@ -95,6 +96,38 @@ def _is_undefined(lang: str | None) -> bool:
     return lang is None or lang in ("und", "")
 
 
+_SDH_RE = re.compile(
+    r"(?<![a-z0-9])(?:sdh|cc|hearing[ ._-]*impaired|closed[ ._-]*captions?)(?![a-z0-9])",
+    re.I,
+)
+_HI_SUFFIX_RE = re.compile(r"[._ -]hi(?=[._ -]*\.(?:srt|ass))", re.I)
+
+
+def is_sdh_track(track: dict) -> bool:
+    props = track.get("properties") or {}
+    name = str(props.get("track_name") or "")
+    if props.get("flag_commentary") or "commentary" in name.lower():
+        return False
+    return bool(props.get("flag_hearing_impaired") or _SDH_RE.search(name))
+
+
+def is_sdh_filename(path: str, lang_code: str) -> bool:
+    basename = path.rsplit("/", 1)[-1]
+    if _SDH_RE.search(basename):
+        return True
+    # "hi" means hearing-impaired in "Show.en.hi.srt" but Hindi in "Show.hi.srt".
+    return lang_code != "hin" and bool(_HI_SUFFIX_RE.search(basename))
+
+
+def drop_embedded_subtitles(plan: dict, identify: dict, lang_code: str) -> None:
+    expansion = _CODE_EXPANSIONS.get(lang_code, {lang_code})
+    drop = {
+        t["id"] for t in (identify.get("tracks") or [])
+        if t.get("type") == "subtitles" and _track_lang(t) in expansion
+    }
+    plan["subtitle_keep_ids"] = [i for i in plan["subtitle_keep_ids"] if i not in drop]
+
+
 def plan_tracks(
     identify: dict,
     retain_audio_codes: list[str] | None = None,
@@ -118,10 +151,14 @@ def plan_tracks(
     configured language still gets fetched/injected unless a track is
     explicitly tagged with it.
 
+    Where a configured language has at least one SDH track, only its SDH
+    tracks are kept; every other track in that language is stripped.
+
     Returns {
       "audio_keep_ids": list[int] | None,   # None means keep everything
       "subtitle_keep_ids": list[int],
       "missing_subtitle_langs": list[str],  # configured codes with no matching embedded track
+      "sdh_subtitle_langs": list[str],      # configured codes satisfied by an embedded SDH track
     }
     """
     retained_audio = _expand_retain_codes(retain_audio_codes or DEFAULT_RETAIN_LANGUAGES)
@@ -144,15 +181,24 @@ def plan_tracks(
     subtitle_keep_ids = sorted(set(retained_subtitle_ids) | set(undefined_subtitle_ids))
 
     missing_subtitle_langs = []
+    sdh_subtitle_langs = []
     for code in (retain_subtitle_codes or DEFAULT_RETAIN_SUBTITLE_LANGUAGES):
         expansion = _CODE_EXPANSIONS.get(code, {code})
-        if not any(_track_lang(t) in expansion for t in subtitles):
+        lang_tracks = [t for t in subtitles if _track_lang(t) in expansion]
+        if not lang_tracks:
             missing_subtitle_langs.append(code)
+            continue
+        sdh_ids = {t["id"] for t in lang_tracks if is_sdh_track(t)}
+        if sdh_ids:
+            sdh_subtitle_langs.append(code)
+            drop = {t["id"] for t in lang_tracks} - sdh_ids
+            subtitle_keep_ids = [i for i in subtitle_keep_ids if i not in drop]
 
     return {
         "audio_keep_ids": audio_keep_ids,
         "subtitle_keep_ids": subtitle_keep_ids,
         "missing_subtitle_langs": missing_subtitle_langs,
+        "sdh_subtitle_langs": sdh_subtitle_langs,
     }
 
 
