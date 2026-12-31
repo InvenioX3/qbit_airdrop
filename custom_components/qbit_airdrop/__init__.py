@@ -670,22 +670,46 @@ async def _process_queue_item(session, base, torrent_hash, meta, index) -> tuple
         # nested season subfolder (normalized below), which the remux pass
         # reads directly off each file's parent folder.
         subtitle_ids = {f["id"] for f in files if _is_subtitle_file(f["path"])}
-        keep_ids = {
-            f["id"] for f in videos
-            if _file_in_season_folder(f["path"])
-            and _detect_episode(os.path.basename(f["path"]))
-        } | subtitle_ids
+
+        # A video lying loose in the torrent's root has no season folder of
+        # its own, and a range-named root ("Show S01-S06") names only the
+        # first season — so wherever such a file's own episode code disagrees
+        # with its folder, it moves into a season subfolder taken from that
+        # code. Everything else is filed by the folder it already sits in.
+        filed: list[dict] = []
+        loose: dict[str, dict] = {}
+        for f in videos:
+            episode = _detect_episode(os.path.basename(f["path"]))
+            if not episode:
+                continue
+            parent = f["path"].rsplit("/", 1)[0] if "/" in f["path"] else ""
+            folder_season = _detect_season(parent.rsplit("/", 1)[-1])
+            if parent == root_folder and folder_season != episode[:3]:
+                if episode not in loose or (f["size"] or 0) > (loose[episode]["size"] or 0):
+                    loose[episode] = f
+            elif folder_season:
+                filed.append(f)
+
+        # A loose copy of an episode that a season folder already holds (a
+        # sample, a duplicate) would overwrite it at the destination.
+        for f in filed:
+            loose.pop(_detect_episode(os.path.basename(f["path"])), None)
+
+        keep_ids = {f["id"] for f in filed} | {f["id"] for f in loose.values()} | subtitle_ids
 
         for f in videos:
             if f["id"] not in keep_ids:
                 _LOGGER.debug(
-                    "[QBIT] episode rename skipped (not a recognized episode) path=%s",
+                    "[QBIT] episode rename skipped (not a recognized episode, or a duplicate) path=%s",
                     f["path"],
                 )
                 continue
             episode = _detect_episode(os.path.basename(f["path"]))
             ext = os.path.splitext(f["path"])[1]
-            new_path = _sibling_path(f["path"], f"{category} {episode}{ext}")
+            file_name = f"{category} {episode}{ext}"
+            if f["id"] not in {x["id"] for x in filed}:
+                file_name = f"{episode[:3]}/{file_name}"
+            new_path = _sibling_path(f["path"], file_name)
             ok &= await _rename_file(session, base, torrent_hash, f["path"], new_path)
 
         # Normalize nested season subfolders (e.g. "Season 1" -> "S01") so
